@@ -1,8 +1,14 @@
+import spaces 
 import os
 import gradio as gr
 import requests
 import inspect
 import pandas as pd
+
+@spaces.GPU(duration=1)
+def dummy_gpu():
+    """Placeholder: ZeroGPU needs at least one GPU function."""
+    return None
 
 # (Keep Constants as is)
 # --- Constants ---
