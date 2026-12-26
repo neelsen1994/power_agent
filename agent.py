@@ -1,8 +1,13 @@
-"""Step 1: the smallest useful agent. No tools yet, only a model that can write and run Python."""
+"""A CodeAgent that writes and runs Python, with two web tools that filter out leaked answers."""
 import os
+import re
+from urllib.parse import urlparse
 
+import requests
+from bs4 import BeautifulSoup
 from dotenv import load_dotenv
-from smolagents import CodeAgent, OpenAIModel
+from markdownify import markdownify
+from smolagents import CodeAgent, DuckDuckGoSearchTool, OpenAIModel, VisitWebpageTool
 
 load_dotenv()  # reads .env on your computer; does nothing on the Space
 
@@ -39,6 +44,68 @@ Your final answer is graded by exact text match. Call final_answer with ONLY the
 """
 
 
+# GAIA answers are public. An agent that reads them is copying, not solving, so both web tools
+# refuse Hugging Face pages and any page that looks like a copy of GAIA or a course solution.
+BLOCKED_HOSTS = ("huggingface.co", "hf.co", "hf.space")
+LEAK_MARKERS = ("gaia benchmark", "gaia dataset", "gaia agent", "gaia level", "agents course", "final assignment template")
+
+
+# Wikipedia and others refuse clients that do not say what they are.
+USER_AGENT = "gaia-course-agent/0.1 (educational project)"
+
+
+def is_blocked_url(url: str) -> bool:
+    host = urlparse(url).hostname or ""
+    return any(host == blocked or host.endswith("." + blocked) for blocked in BLOCKED_HOSTS)
+
+
+def looks_leaked(text: str) -> bool:
+    words = re.sub(r"(%20|[-_\s])+", " ", text.lower())  # "GAIA-benchmark" matches "gaia benchmark"
+    return any(marker in words for marker in LEAK_MARKERS)
+
+
+class FilteredSearchTool(DuckDuckGoSearchTool):
+    def forward(self, query: str) -> str:
+        self._enforce_rate_limit()
+        results = self.ddgs.text(query, max_results=self.max_results * 2)  # spares for the ones we drop
+        kept = [
+            f"[{r['title']}]({r['href']})\n{r['body']}"
+            for r in results
+            if not is_blocked_url(r["href"]) and not looks_leaked(f"{r['href']} {r['title']} {r['body']}")
+        ]
+        if not kept:
+            return "No usable results. Try a different or shorter query."
+        return "## Search Results\n\n" + "\n\n".join(kept[: self.max_results])
+
+
+class FilteredVisitTool(VisitWebpageTool):
+    # The model only knows what the description says, so tell it about the limit.
+    description = VisitWebpageTool.description + " Only the first 6000 characters are returned."
+
+    def forward(self, url: str) -> str:
+        refusal = "This page is blocked. Use a different source."
+        if is_blocked_url(url) or looks_leaked(url):
+            return refusal  # nothing is downloaded
+        try:
+            response = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=20)
+            response.raise_for_status()
+        except requests.RequestException as error:
+            return f"Error fetching the webpage: {error}"
+        if is_blocked_url(response.url):  # the address can redirect to a blocked site
+            return refusal
+
+        # Menus and link addresses would fill the whole limit before the article even starts.
+        page = BeautifulSoup(response.text, "html.parser")
+        for tag in page(["script", "style", "nav", "header", "footer", "aside"]):
+            tag.decompose()
+        body = page.find("main") or page
+        content = re.sub(r"\n\s*\n+", "\n\n", markdownify(str(body), strip=["a", "img"])).strip()
+
+        if looks_leaked(content):
+            return refusal
+        return self._truncate_content(content, self.max_output_length)
+
+
 def build_model():
     """Pick the provider with PROVIDER=... in .env. MODEL_ID is optional and overrides the default."""
     name = os.getenv("PROVIDER", "groq").lower()
@@ -59,7 +126,8 @@ def build_model():
 class GaiaAgent:
     def __init__(self, model=None):
         self.agent = CodeAgent(
-            tools=[],  # Step 2: web search and a page reader go here
+            # Small limits because everything a tool returns is sent to the model again on every later step.
+            tools=[FilteredSearchTool(max_results=5), FilteredVisitTool(max_output_length=6000)],
             model=model or build_model(),
             instructions=ANSWER_RULES,
             max_steps=8,  # stops an agent that is going in circles
