@@ -4,6 +4,7 @@ import gradio as gr
 import requests
 import inspect
 import pandas as pd
+from agent import GaiaAgent
 
 @spaces.GPU(duration=1)
 def dummy_gpu():
@@ -14,20 +15,9 @@ def dummy_gpu():
 # --- Constants ---
 DEFAULT_API_URL = "https://agents-course-unit4-scoring.hf.space"
 
-# --- Basic Agent Definition ---
-# ----- THIS IS WERE YOU CAN BUILD WHAT YOU WANT ------
-class BasicAgent:
-    def __init__(self):
-        print("BasicAgent initialized.")
-    def __call__(self, question: str) -> str:
-        print(f"Agent received question (first 50 chars): {question[:50]}...")
-        fixed_answer = "This is a default answer."
-        print(f"Agent returning fixed answer: {fixed_answer}")
-        return fixed_answer
-
 def run_and_submit_all( profile: gr.OAuthProfile | None):
     """
-    Fetches all questions, runs the BasicAgent on them, submits all answers,
+    Fetches all questions, runs GaiaAgent on them, submits all answers,
     and displays the results.
     """
     # --- Determine HF Space Runtime URL and Repo URL ---
@@ -40,14 +30,19 @@ def run_and_submit_all( profile: gr.OAuthProfile | None):
         print("User not logged in.")
         return "Please Login to Hugging Face with the button.", None
 
+    # The Space is public but the model key is yours, so only the owner may start a run.
+    owner = os.getenv("SPACE_AUTHOR_NAME")  # set by Hugging Face on every Space
+    if owner and username.lower() != owner.lower():
+        return "Only the owner of this Space can run it. Duplicate the Space to use your own key.", None
+
     api_url = DEFAULT_API_URL
     questions_url = f"{api_url}/questions"
     submit_url = f"{api_url}/submit"
 
     # 1. Instantiate Agent ( modify this part to create your agent)
     try:
-        agent = BasicAgent()
-    except Exception as e:
+        agent = GaiaAgent()
+    except (Exception, SystemExit) as e:  # build_model raises SystemExit when the key is missing
         print(f"Error instantiating agent: {e}")
         return f"Error initializing agent: {e}", None
     # In the case of an app running as a hugging Face space, this link points toward your codebase ( usefull for others so please keep it public)

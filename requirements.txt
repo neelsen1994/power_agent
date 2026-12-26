@@ -1,2 +1,7 @@
 gradio
 requests
+smolagents[openai]==1.26.2
+ddgs==9.16.1
+markdownify==1.2.4
+beautifulsoup4
+python-dotenv
